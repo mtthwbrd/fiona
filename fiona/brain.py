@@ -144,7 +144,7 @@ def understand_locally(text, now, focus_default):
         what = orig[:span[0]] + " " + orig[span[1]:]
         what = re.sub(r"\b(please|can you|could you|fiona|remind me|remind|tomorrow)\b", " ", what,
                       flags=re.I)
-        what = re.sub(r"^\s*(to|that|about)\s+", "", re.sub(r"\s+", " ", what).strip(), flags=re.I)
+        what = re.sub(r"^\s*(to|that|about)\s+", "", re.sub(r"\s+", " ", what).strip(" .,!?"), flags=re.I)
         what = what.strip(" .,!?") or "the thing you asked about"
         what = what[:1].upper() + what[1:]
         return f"Mrrp. I'll tell you {describe_due(due, now)}.", \

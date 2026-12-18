@@ -6,13 +6,13 @@ import time
 from collections import deque
 from datetime import date, datetime, timedelta
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter,
                            QPainterPath, QPen, QPixmap, QRegion)
 from PySide6.QtWidgets import (QDialog, QLabel, QLineEdit, QMenu, QSystemTrayIcon, QVBoxLayout,
                                QWidget)
 
-from . import sprites
+from . import __version__, desktop, sprites, update
 from .brain import Brain, describe_due
 from .senses import Calendar, IdleWatcher, Net, Weather
 from .settings import SettingsDialog
@@ -41,6 +41,11 @@ MEAL_LINES = [["Mrrrow? It's {meal} time.", "Is it {meal}? I think it's {meal}."
               ["MEEEOOOOOW.", "MRROOOOOW. FOOD."],
               ["I am wasting away. {Meal}. Now."]]
 FED = ["*satisfied tail*", "Prrrp. Thank you.", "*licks lips*", "Good. Carry on."]
+
+
+def _factor(screen):
+    """Logical to native pixels for this screen (see desktop.py). macOS is all points."""
+    return 1.0 if IS_MAC else screen.devicePixelRatio()
 
 
 def _hm(mins):
@@ -86,6 +91,8 @@ class Fiona(QWidget):
         self.calendar = Calendar(self.net)
         self.weather = Weather(self.net)
         self.brain = Brain(self.net)
+        self.updater = update.Updater(self.net)
+        update.clear_downloads()
         self.sound = Sound()
         self.talkbox = TalkBox(self.ask)
 
@@ -101,6 +108,8 @@ class Fiona(QWidget):
 
         self.today_str = date.today().isoformat()
         self.hat = None
+        self.scr = QGuiApplication.primaryScreen()     # the display whose floor she's on
+        self.dpr = None
         self.build_sprites()
 
         # body
@@ -109,6 +118,8 @@ class Fiona(QWidget):
         self.facing = 1
         self.x = self.y = 0.0
         self.target, self.after_walk = 0.0, None
+        self.dest = None                # (screen, x, after) when walking to another display
+        self.hop = None
         self.entering = False
         self.walk_anim = 0
         self.vy = 0.0
@@ -145,6 +156,7 @@ class Fiona(QWidget):
         self.cal_warned = set()
         self.next_cal_refresh = 0.0
         self.greet_wants_weather = 0.0
+        self.next_update_check = time.monotonic() + 3 * 60
         self._mask = None
 
         self.sound.enabled = self.cfg["sounds"]
@@ -164,8 +176,11 @@ class Fiona(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         app.aboutToQuit.connect(self.mem.save)
+        app.screenRemoved.connect(self.screen_gone)
         if cfg_error:
             self.queue.append(dict(text=cfg_error, seconds=20))
+        if self.mem.recovered:
+            self.queue.append(dict(text="I had a funny turn yesterday. I think I'm all right.", seconds=10))
 
     # ================================================================ basics
 
@@ -183,30 +198,58 @@ class Fiona(QWidget):
         return None
 
     def build_sprites(self):
-        screen = QGuiApplication.primaryScreen()
+        screen = self.scr or QGuiApplication.primaryScreen()
         dpr = screen.devicePixelRatio() if screen else 1.0
+        self.dpr = dpr
         block = max(1, round(float(self.cfg.get("scale", 3)) * dpr))
         self.u = block / dpr
         self.hat = self.today_hat()
         self.frames = sprites.build_frames(block, dpr, self.hat)
         self.sw, self.sh = sprites.GRID_W * self.u, sprites.GRID_H * self.u
-        self.setFixedSize(int(max(280, self.sw + 60)), int(BUBBLE_SPACE + self.sh))
+        # Her own record of her size. On Windows, moving to a display with a different
+        # scale briefly resizes the window before Qt restores it, and her floor and
+        # position mustn't follow that.
+        self.win_w, self.win_h = int(max(280, self.sw + 60)), int(BUBBLE_SPACE + self.sh)
+        self.setFixedSize(self.win_w, self.win_h)
         self._mask = None
 
     def avail(self):
-        centre = QPoint(int(self.x + self.width() / 2), int(self.y + self.height() - 4))
-        screen = QGuiApplication.screenAt(centre) or QGuiApplication.primaryScreen()
-        return screen.availableGeometry()
+        return self.screen_now().availableGeometry()
+
+    def screen_now(self):
+        if self.scr is None or self.scr not in QGuiApplication.screens():
+            self.scr = QGuiApplication.primaryScreen()
+        return self.scr
+
+    def use_screen(self, screen):
+        """She's on this display now. Her pixels are redrawn for its scaling so
+        they stay crisp, keeping her feet where they were."""
+        self.scr = screen
+        if screen.devicePixelRatio() != self.dpr:
+            fx, fy = self.feet()
+            self.build_sprites()
+            self.x, self.y = fx - self.win_w / 2, fy - self.win_h + self.u
+
+    def feet(self):
+        return self.x + self.win_w / 2, self.y + self.win_h - self.u
+
+    def displays(self):
+        return [desktop.Display(s, s.geometry().getRect(), s.availableGeometry().getRect(), _factor(s))
+                for s in QGuiApplication.screens()]
+
+    @staticmethod
+    def display_of(screen, ds):
+        return next((d for d in ds if d.key is screen), None)
 
     def floor_y(self, g):
-        return g.y() + g.height() - self.height() + self.u
+        return g.y() + g.height() - self.win_h + self.u
 
     def x_range(self, g):
-        margin = (self.width() - self.sw) / 2
+        margin = (self.win_w - self.sw) / 2
         return g.x() - margin, g.x() + g.width() - margin - self.sw
 
     def origin(self):
-        return QPointF((self.width() - self.sw) / 2, self.height() - self.sh)
+        return QPointF((self.win_w - self.sw) / 2, self.win_h - self.sh)
 
     def frame(self):
         F, s, t = self.frames, self.state, self.t
@@ -220,6 +263,8 @@ class Fiona(QWidget):
             return F[s][(t // 2) % 2]
         if s in ("stretch", "yawn", "pounce", "fall"):
             return F[s][0]
+        if s == "hop":
+            return F["pounce"][0]
         if self.surprise:
             return F["sit_wide"][0]
         if self.happy:
@@ -237,12 +282,13 @@ class Fiona(QWidget):
         return QPointF(self.x, self.y) + self.origin() + fr.head[self.facing]
 
     def centre_x_global(self):
-        return self.x + self.width() / 2
+        return self.x + self.win_w / 2
 
     # ================================================================ behaviour
 
     def start(self):
-        g = QGuiApplication.primaryScreen().availableGeometry()
+        self.use_screen(QGuiApplication.primaryScreen())
+        g = self.scr.availableGeometry()
         self.y = self.floor_y(g)
         lo, hi = self.x_range(g)
         self.x = self.rng.uniform(lo + (hi - lo) * 0.3, lo + (hi - lo) * 0.8)
@@ -270,6 +316,7 @@ class Fiona(QWidget):
 
     def set_state(self, name, ticks=None):
         self.state = name
+        self.dest = self.hop = None
         night = datetime.now().hour >= 23 or datetime.now().hour < 6
         spans = {"sit": (40, 150), "groom": (40, 90), "stretch": (16, 16), "yawn": (14, 14),
                  "sleep": (3000, 6000) if night else (900, 3000), "crouch": (10, 16),
@@ -278,6 +325,13 @@ class Fiona(QWidget):
         lo, hi = spans.get(name, (30, 30))
         self.left = ticks if ticks is not None else self.rng.randint(lo, hi)
         if name == "walk":
+            ds = self.displays()
+            if len(ds) > 1:
+                # Mostly stays on the display you're using; wanders back to it if not
+                yours = QGuiApplication.screenAt(QCursor.pos())
+                if self.rng.random() < (0.12 if yours is self.scr else 0.35) \
+                        and self.wander_elsewhere(ds, yours):
+                    return
             lo, hi = self.x_range(self.avail())
             for _ in range(10):
                 tx = self.rng.uniform(lo, hi)
@@ -285,11 +339,101 @@ class Fiona(QWidget):
                     break
             self.walk_to(tx)
 
-    def walk_to(self, x, after=None):
+    def walk_to(self, x, after=None, screen=None):
+        if screen is not None and screen is not self.scr:
+            self.dest = (screen, x, after)
+            return self.next_leg()
+        self.dest = None
         self.state = "walk"
         self.target = x
         self.after_walk = after
         self.facing = 1 if x > self.x else -1
+
+    # ---- getting about between displays
+
+    def wander_elsewhere(self, ds, yours):
+        """Over to where you are, or failing that another display she can reach."""
+        here = self.display_of(self.scr, ds)
+        reachable = [d for d in ds if d is not here and here and desktop.route(here, d, ds)]
+        if not reachable:
+            return False
+        there = next((d for d in reachable if d.key is yours), None) or self.rng.choice(reachable)
+        lo, hi = self.x_range(there.key.availableGeometry())
+        self.walk_to(self.rng.uniform(lo, hi), screen=there.key)
+        return True
+
+    def next_leg(self):
+        """Walk to where she steps over to the next display on the way to self.dest."""
+        screen, x, after = self.dest
+        ds = self.displays()
+        here, there = self.display_of(self.scr, ds), self.display_of(screen, ds)
+        path = desktop.route(here, there, ds) if here and there else None
+        if not path or len(path) == 1:
+            if not path and after != "exit":
+                lo, hi = self.x_range(self.avail())
+                x = min(max(x, lo), hi)
+            return self.walk_to(x, after)
+        side = desktop.neighbours(here, ds)[path[1]]
+        cross_x = desktop.crossing_x(here, path[1], side, self.feet()[0]) - self.win_w / 2
+        self.state = "walk"
+        self.target = cross_x
+        self.after_walk = "cross"
+        if cross_x != self.x:
+            self.facing = 1 if cross_x > self.x else -1
+
+    def cross(self):
+        ds = self.displays()
+        here = self.display_of(self.scr, ds)
+        path = desktop.route(here, self.display_of(self.dest[0], ds), ds) if here else None
+        if not path or len(path) < 2:
+            self.dest = None
+            return self.set_state("sit")
+        nxt = path[1]
+        # Taskbars differ in height between displays, so a small step still counts as level
+        how, fx, fy, land_x = desktop.arrive(here, nxt, *self.feet(), tolerance=max(24, 5 * self.u))
+        self.use_screen(nxt.key)
+        # Same tick as her centre crosses the seam, which is when Qt starts
+        # placing the window by the new display's scale
+        self.x, self.y = fx - self.win_w / 2, fy - self.win_h + self.u
+        if how == "walk":
+            return self.next_leg()
+        if how == "drop":
+            self.state, self.vy = "fall", 0
+            return
+        x1 = land_x - self.win_w / 2 + self.facing * 6 * self.u
+        lo, hi = self.x_range(nxt.key.availableGeometry())
+        x1 = min(max(x1, lo), hi)
+        y1 = self.floor_y(nxt.key.availableGeometry())
+        n = max(8, int(math.hypot(x1 - self.x, y1 - self.y) / (10 * self.u)))
+        self.hop = (self.x, self.y, x1, y1, self.t, n)
+        self.state = "hop"
+
+    def landing_screen(self):
+        """Where she comes down after being carried: the display Qt has her
+        window on, which is also the one her position is measured against."""
+        centre = self.geometry().center()
+        return QGuiApplication.screenAt(centre) or self.screen() or QGuiApplication.primaryScreen()
+
+    def screen_gone(self, screen):
+        """A display was unplugged. If she was on it she turns up on the main one."""
+        if self.dest and self.dest[0] is screen:
+            self.dest = None
+            if self.state in ("walk", "hop"):
+                self.set_state("sit")
+        if screen is not self.scr:
+            return
+        left = [s for s in QGuiApplication.screens() if s is not screen]
+        if not left:
+            return
+        primary = QGuiApplication.primaryScreen()
+        self.use_screen(primary if primary is not screen and primary in left else left[0])
+        g = self.scr.availableGeometry()
+        lo, hi = self.x_range(g)
+        self.x = self.rng.uniform(lo + (hi - lo) * 0.3, lo + (hi - lo) * 0.8)
+        self.y = self.floor_y(g)
+        if self.state not in ("away",):
+            self.set_state("sit")
+            self.move(round(self.x), round(self.y))
 
     def next_state(self):
         prev = self.state
@@ -333,7 +477,12 @@ class Fiona(QWidget):
             near_you = self.rng.random() < trust / 130
         if near_you:
             # She comes and sleeps near people she trusts
-            cx = QCursor.pos().x() - self.width() / 2 + self.rng.choice((-1, 1)) * self.rng.uniform(50, 110)
+            pos = QCursor.pos()
+            cx = pos.x() - self.win_w / 2 + self.rng.choice((-1, 1)) * self.rng.uniform(50, 110)
+            yours = QGuiApplication.screenAt(pos)
+            if yours is not None and yours is not self.scr and len(QGuiApplication.screens()) > 1:
+                lo, hi = self.x_range(yours.availableGeometry())
+                return self.walk_to(min(max(cx, lo), hi), after=kind, screen=yours)
             lo, hi = self.x_range(self.avail())
             cx = min(max(cx, lo), hi)
             if abs(cx - self.x) > 30:
@@ -344,6 +493,15 @@ class Fiona(QWidget):
         """Very much her own cat: off for a nap somewhere else."""
         lo, hi = self.x_range(self.avail())
         go_left = self.x - lo < hi - self.x
+        ds = self.displays()
+        here = self.display_of(self.scr, ds)
+        if len(ds) > 1 and here:
+            # Off the far edge of the desktop, not onto the next display
+            end = desktop.outermost(here, "left" if go_left else "right", ds)
+            if end is not here:
+                lo, hi = self.x_range(end.key.availableGeometry())
+                return self.walk_to(lo - self.sw - 40 if go_left else hi + self.sw + 40,
+                                    after="exit", screen=end.key)
         self.walk_to(lo - self.sw - 40 if go_left else hi + self.sw + 40, after="exit")
 
     def vanish(self):
@@ -354,10 +512,22 @@ class Fiona(QWidget):
     def come_in(self):
         if self.state != "away":
             return
-        g = QGuiApplication.primaryScreen().availableGeometry()
+        self.use_screen(QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen())
+        g = self.scr.availableGeometry()
         lo, hi = self.x_range(g)
         from_left = self.rng.random() < 0.5
         self.x = lo - self.sw - 30 if from_left else hi + self.sw + 30
+        ds = self.displays()
+        if len(ds) > 1:
+            # In from an edge with no display beyond it, so she isn't drawn on
+            # the neighbour. Between two displays, she steps out of the edge.
+            open_sides = {"left", "right"} - set(desktop.neighbours(self.display_of(self.scr, ds), ds).values())
+            if ("left" if from_left else "right") not in open_sides:
+                if open_sides:
+                    from_left = not from_left
+                    self.x = lo - self.sw - 30 if from_left else hi + self.sw + 30
+                else:
+                    self.x = lo if from_left else hi
         self.y = self.floor_y(g)
         self.move(round(self.x), round(self.y))
         if self.hidden_until is None:
@@ -373,7 +543,7 @@ class Fiona(QWidget):
 
     def start_pounce(self):
         lo, hi = self.x_range(self.avail())
-        want = QCursor.pos().x() - self.width() / 2
+        want = QCursor.pos().x() - self.win_w / 2
         dx = max(-200, min(200, want - self.x))
         x1 = min(max(self.x + dx, lo), hi)
         self.facing = 1 if x1 >= self.x else -1
@@ -397,8 +567,23 @@ class Fiona(QWidget):
             self.y += self.vy
             if self.y >= floor:
                 self.y = floor
-                self.set_state("sleep" if self.focus_until else "sit")
-                self.surprise = 0 if self.focus_until else 10
+                if self.dest:
+                    self.next_leg()                # she meant to jump down
+                else:
+                    self.set_state("sleep" if self.focus_until else "sit")
+                    self.surprise = 0 if self.focus_until else 10
+        elif s == "hop":
+            x0, y0, x1, y1, t0, n = self.hop
+            k = min(1.0, (self.t - t0) / n)
+            self.x = x0 + (x1 - x0) * k
+            self.y = y0 + (y1 - y0) * k - math.sin(math.pi * k) * 14 * self.u
+            if k >= 1:
+                self.y = y1
+                self.hop = None
+                if self.dest:
+                    self.next_leg()
+                else:
+                    self.set_state("sit")
         elif s == "pounce":
             x0, x1, t0, n = self.pounce
             k = min(1.0, (self.t - t0) / n)
@@ -413,7 +598,8 @@ class Fiona(QWidget):
                 else:
                     self.set_state("sit", 30)
         elif s == "walk":
-            step = (2.6 if self.entering or self.after_walk == "exit" else 1.6) * self.u
+            leaving = self.after_walk == "exit" or (self.dest and self.dest[2] == "exit")
+            step = (2.6 if self.entering or leaving else 1.6) * self.u
             d = self.target - self.x
             if abs(d) <= step:
                 self.x = self.target
@@ -421,7 +607,11 @@ class Fiona(QWidget):
                 self.entering = False
                 if after == "exit":
                     return self.vanish()
-                if after in ("sleep", "blanket"):
+                if after == "cross":
+                    self.cross()
+                    g = self.avail()
+                    floor = self.floor_y(g)
+                elif after in ("sleep", "blanket"):
                     self.set_state(after)
                 else:
                     self.set_state("sit")
@@ -433,14 +623,17 @@ class Fiona(QWidget):
             if self.left <= 0:
                 self.next_state()
 
-        if self.state not in ("held", "fall", "pounce"):
+        if self.state not in ("held", "fall", "pounce", "hop"):
             if self.y < floor - 2:
                 self.set_state("fall")
                 self.vy = 0
             else:
                 self.y = floor
-            if not (self.state == "walk" and (self.entering or self.after_walk == "exit")):
-                lo, hi = self.x_range(g)
+            lo, hi = self.x_range(g)
+            # Just over a seam she's partly on the last display: let her walk in
+            walking_in = self.state == "walk" and lo <= self.target <= hi
+            if not (self.state == "walk" and (self.entering or self.after_walk == "exit")) \
+                    and self.dest is None and not walking_in:
                 self.x = min(max(self.x, lo), hi)
 
         for n in ("blink", "flick", "happy", "surprise"):
@@ -466,12 +659,15 @@ class Fiona(QWidget):
                 self.gap = 10
         elif self.gap:
             self.gap -= 1
-        elif self.queue and not self.entering and self.state not in ("held", "fall", "pounce"):
+        elif self.queue and not self.entering and self.state not in ("held", "fall", "pounce", "hop"):
             self.say(**self.queue.pop(0))
 
         if self.t % 10 == 0:
             self.second()
 
+        self.place()
+
+    def place(self):
         self.move(round(self.x), round(self.y))
         self.refresh_mask()
         self.update()
@@ -591,6 +787,7 @@ class Fiona(QWidget):
         if e.button() != Qt.LeftButton or self.press_global is None:
             return
         if self.dragging:
+            self.use_screen(self.landing_screen())
             self.set_state("fall")
             self.vy = 0
         else:
@@ -607,7 +804,7 @@ class Fiona(QWidget):
             self.open_talk()
 
     def pet(self, zone, stroke=False):
-        if self.state in ("held", "fall", "pounce", "away"):
+        if self.state in ("held", "fall", "pounce", "hop", "away"):
             return
         self.mem.bump("pets")
         special = zone in ("ears", "chin")
@@ -670,7 +867,7 @@ class Fiona(QWidget):
             action()
 
     def bubble_geometry(self):
-        if not self.bubble or self.state in ("held", "fall", "pounce"):
+        if not self.bubble or self.state in ("held", "fall", "pounce", "hop"):
             return None
         b = self.bubble
         font = self.font_loud if b["loud"] else self.font_bubble
@@ -689,7 +886,7 @@ class Fiona(QWidget):
         rx = tip.x() - w / 2
         g = self.avail()
         rx = max(rx, 2, g.x() + 4 - self.x)
-        rx = min(rx, self.width() - 2 - w, g.x() + g.width() - 4 - w - self.x)
+        rx = min(rx, self.win_w - 2 - w, g.x() + g.width() - 4 - w - self.x)
         ry = max(2, tip.y() - 9 - h)
         rect = QRectF(rx, ry, w, h)
         tip.setX(min(max(tip.x(), rect.left() + 14), rect.right() - 14))
@@ -827,6 +1024,8 @@ class Fiona(QWidget):
                 self.build_sprites()
             self.mem.save()
 
+        if self.scr is not None and self.scr.devicePixelRatio() != self.dpr:
+            self.use_screen(self.scr)                 # display scaling was changed
         if self.hidden_until and mono >= self.hidden_until:
             self.come_back()
         if self.state == "away" and mono >= self.away_until:
@@ -873,6 +1072,7 @@ class Fiona(QWidget):
         self.check_nudges(now)
         self.check_daily(now)
         self.check_bedtime(now, mono)
+        self.check_updates(now, mono)
 
     def welcome_back(self, gone):
         mins = gone / 60
@@ -1097,6 +1297,69 @@ class Fiona(QWidget):
             if self.state not in ("sleep", "blanket", "away"):
                 self.go_to_sleep()
 
+    def check_updates(self, now, mono):
+        """Looks for a new version once a day, a few minutes after she starts, and
+        mentions one at most once a day. Nothing is fetched until you click."""
+        today = now.date().isoformat()
+        if self.cfg.get("auto_update") and mono >= self.next_update_check and update.why_not() is None:
+            self.next_update_check = mono + 6 * 3600          # tries again later if offline
+            if self.mem.data.get("update_checked") != today:
+                def checked(found, err):
+                    if not err:
+                        self.mem.data["update_checked"] = today
+                self.updater.check(checked)
+        found = self.updater.found
+        if found and not self.updater.busy and self.mem.data.get("update_offered") != today:
+            self.mem.data["update_offered"] = today
+            self.mem.save()
+            self.offer_update(found)
+
+    def offer_update(self, found):
+        self.say(f"There's a newer me ({found['version']}). Click to update.", seconds=40,
+                 action=self.update_now, label="Click to update")
+
+    def update_now(self):
+        found = self.updater.found
+        if not found or self.updater.busy:
+            return
+        reason = update.why_not()
+        if reason:
+            return self.say(reason, seconds=10)
+        self.say("Fetching the new me. Carry on.", seconds=6)
+        self.updater.fetch(found, self.update_fetched)
+
+    def update_fetched(self, path, err):
+        if err:
+            return self.say(err, seconds=12)
+        try:
+            quit_now, msg = update.install(path)
+        except OSError as e:
+            quit_now, msg = False, f"I couldn't start the update: {e.strerror or e}"
+        if msg:
+            self.say(msg, seconds=15)
+        if quit_now:
+            self.bubble = None
+            self.say("Back in a minute.", seconds=3)
+            self.mem.save()
+            QTimer.singleShot(1500, self.app.quit)
+
+    def check_updates_now(self, report):
+        """Settings' Check now. report(text) shows how it went."""
+        reason = update.why_not()
+        if reason:
+            return report(reason)
+        report("Looking...")
+
+        def done(found, err):
+            if err:
+                report(err)
+            elif found:
+                report(f"{found['version']} is out. Click her to update.")
+                self.offer_update(found)
+            else:
+                report(f"You've got the latest ({__version__}).")
+        self.updater.check(done)
+
     # ================================================================ talking
 
     def open_talk(self, text=""):
@@ -1224,7 +1487,7 @@ class Fiona(QWidget):
                 self.hide_for(24 * 60)
 
     def open_settings(self):
-        dlg = SettingsDialog(self.cfg)
+        dlg = SettingsDialog(self.cfg, check_now=self.check_updates_now)
         if dlg.exec() != QDialog.Accepted:
             return
         try:
@@ -1255,7 +1518,7 @@ class Fiona(QWidget):
                 img.setAlignment(Qt.AlignCenter)
                 lay.addWidget(img)
         total_pets = sum(d.get("pets", 0) for d in self.mem.data["days"].values())
-        text = QLabel(f"<h2>Fiona</h2><p>In loving memory of Fiona.</p>"
+        text = QLabel(f"<h2>Fiona</h2><p>In loving memory of Fiona.</p><p>Version {__version__}</p>"
                       f"<p>{self.mem.days_together()} days on this desktop. "
                       f"{total_pets} pets in the last two months.</p>")
         text.setAlignment(Qt.AlignCenter)
@@ -1301,6 +1564,8 @@ class Fiona(QWidget):
             sub.addSeparator()
             sub.addAction("Click one to cancel it").setEnabled(False)
         m.addSeparator()
+        if self.updater.found:
+            add(f"Update to {self.updater.found['version']}", self.update_now, not self.updater.busy)
         add("Settings...", self.open_settings)
         add("Quit", self.app.quit)
 

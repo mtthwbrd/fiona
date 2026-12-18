@@ -35,9 +35,15 @@ On a Mac, open the disk image and drag Fiona into Applications. The first time y
 
 On Fedora, she runs through XWayland, because Wayland doesn't let apps place their own windows.
 
+## Updates
+
+Once a day she looks for a new release here. When there is one she tells you, and if you click she downloads it, checks it against the release's checksums, installs it and comes back. Nothing is downloaded until you click. Turn the daily check off, or check straight away, in **Settings, You, Updates**.
+
+Updating doesn't touch her memory or your settings, so she's the same cat afterwards.
+
 ## Settings
 
-Right-click her and choose **Settings**. Everything is there: your name, her size, purring, nudges, meal times, daily reminders, bedtime, calendars, weather, birthdays, a photo for the About window, and the Claude key.
+Right-click her and choose **Settings**. Everything is there: your name, her size, purring, updates, nudges, meal times, daily reminders, bedtime, calendars, weather, birthdays, a photo for the About window, and the Claude key.
 
 Settings and her memory live in:
 
@@ -54,8 +60,10 @@ pip install -r requirements.txt
 python run_fiona.py
 ```
 
-`python run_fiona.py --preview sheet.png` draws all her sprites. `--selftest` checks the packaged app.
+`python run_fiona.py --preview sheet.png` draws all her sprites. `--selftest` checks the packaged app. `python -m pytest tests` runs the tests. Running from source, she doesn't update herself: `git pull` instead.
+
+Ideas for what comes next are in [ROADMAP.md](ROADMAP.md).
 
 ## Building
 
-Publish a release on GitHub (**Releases, Draft a new release**, with a new tag such as `v2.0.0`). GitHub Actions then builds the Windows installer, both Mac disk images and the AppImage, self-tests each one, and attaches them to that release. **Actions, Build Fiona, Run workflow** builds without releasing.
+Publish a release on GitHub (**Releases, Draft a new release**, with a new tag such as `v2.1.0`; it must be `vX.Y.Z`). GitHub Actions then runs the tests, builds the Windows installer, both Mac disk images and the AppImage with that version stamped in, self-tests each one, and attaches them to that release with a `SHA256SUMS` file. Installed copies offer the update the next day. **Actions, Build Fiona, Run workflow** builds without releasing.

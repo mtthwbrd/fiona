@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
                                QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
                                QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 
+from . import __version__
 from .store import DEFAULT_PERSONALITY, autostart_enabled, guess_first_name, parse_hhmm
 
 
@@ -97,7 +98,7 @@ def _rows(table):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, cfg, parent=None):
+    def __init__(self, cfg, parent=None, check_now=None):
         super().__init__(parent)
         self.setWindowTitle("Fiona's settings")
         self.setMinimumWidth(520)
@@ -125,6 +126,15 @@ class SettingsDialog(QDialog):
         self.autostart = QCheckBox("Start when I log in")
         self.autostart.setChecked(autostart_enabled())
         f.addRow("", self.autostart)
+        self.auto_update = QCheckBox("Look for a new version once a day")
+        self.auto_update.setChecked(cfg["auto_update"])
+        check = QPushButton("Check now")
+        self.update_note = QLabel(f"Version {__version__}")
+        self.update_note.setStyleSheet("color: gray")
+        check.setEnabled(check_now is not None)
+        check.clicked.connect(lambda: check_now(self._update_report))
+        f.addRow("Updates", self._pair(self.auto_update, check))
+        f.addRow("", self.update_note)
         photo_row = QWidget()
         pl = QHBoxLayout(photo_row)
         pl.setContentsMargins(0, 0, 0, 0)
@@ -233,6 +243,12 @@ class SettingsDialog(QDialog):
         lay.addStretch()
         return w
 
+    def _update_report(self, text):
+        try:
+            self.update_note.setText(text)
+        except RuntimeError:
+            pass                        # the dialog was closed before the answer came
+
     def _pick_photo(self):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a photo of Fiona", "",
                                               "Images (*.png *.jpg *.jpeg *.heic *.webp)")
@@ -247,6 +263,7 @@ class SettingsDialog(QDialog):
         c["volume"] = self.volume.value() / 100
         c["wanders_off"] = self.wanders.isChecked()
         c["memory_photo"] = self.photo.text().strip()
+        c["auto_update"] = self.auto_update.isChecked()
         c["birthdays"] = [{"name": n, "date": d} for n, d in _rows(self.birthdays) if d]
         c["water_on"] = self.water_on.isChecked()
         c["water_every"] = self.water_every.value()
