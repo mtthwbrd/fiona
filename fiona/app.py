@@ -7,7 +7,7 @@ from PySide6.QtCore import QLockFile
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
-from . import sprites
+from . import __version__, sprites
 from .store import config_dir
 
 
@@ -86,10 +86,21 @@ def selftest():
         from .brain import understand_locally
         assert understand_locally("remind me to test at 3", datetime(2026, 1, 1, 10), 25)[1]
 
+    def update():
+        from .update import is_newer, parse_version, pick
+        release = {"tag_name": "v99.0.0", "assets": [
+            {"name": n, "browser_download_url": "https://example.com/" + n, "size": 1}
+            for n in ("Fiona-Setup-99.0.0.exe", "Fiona-99.0.0-mac-apple-silicon.dmg",
+                      "Fiona-99.0.0-mac-intel.dmg", "Fiona-99.0.0-x86_64.AppImage", "SHA256SUMS")]}
+        found = pick(release)
+        assert found and is_newer(found["version"], "2.0.0"), found
+        assert parse_version(__version__) is not None or __version__.startswith("dev"), __version__
+
     check("sprites", lambda: sprites.build_frames(3, 1.0, "christmas"))
     check("calendar", calendar)
     check("sound", sound)
     check("idle", idle)
     check("tls", network)
     check("brain", brain)
+    check("update", update)
     return 1 if failures else 0

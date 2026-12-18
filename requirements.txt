@@ -2,4 +2,5 @@ PySide6-Essentials>=6.7
 icalendar>=6
 recurring-ical-events>=3
 tzdata
+packaging
 pyobjc-framework-Cocoa; sys_platform == "darwin"

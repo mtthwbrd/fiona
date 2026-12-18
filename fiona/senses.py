@@ -2,6 +2,7 @@
 the weather. All network traffic goes through Qt so nothing blocks her."""
 
 import ctypes
+import hashlib
 import json
 import threading
 import time
@@ -41,6 +42,44 @@ class Net(QObject):
         h["Content-Type"] = "application/json"
         reply = self.nam.post(self._request(url, h, timeout_ms), json.dumps(body).encode())
         reply.finished.connect(lambda: self._done(reply, callback))
+
+    def download(self, url, path, callback, timeout_ms=60000):
+        """Streams url to path, hashing as it goes.
+        callback(sha256 hex, bytes written, status, error)."""
+        reply = self.nam.get(self._request(url, None, timeout_ms))
+        state = {"f": None, "hash": hashlib.sha256(), "size": 0}
+        try:
+            state["f"] = open(path, "wb")
+        except OSError as e:
+            reply.abort()
+            reply.deleteLater()
+            callback("", 0, 0, str(e))
+            return
+
+        def chunk():
+            data = bytes(reply.readAll())
+            if data:
+                state["f"].write(data)
+                state["hash"].update(data)
+                state["size"] += len(data)
+
+        def finished():
+            try:
+                chunk()
+            except OSError as e:
+                reply.setProperty("write_error", str(e))
+            state["f"].close()
+            status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) or 0
+            err = reply.property("write_error") or (
+                None if reply.error() == QNetworkReply.NoError else reply.errorString())
+            reply.deleteLater()
+            try:
+                callback(state["hash"].hexdigest(), state["size"], int(status), err)
+            except Exception as e:
+                print("download callback failed:", e)
+
+        reply.readyRead.connect(chunk)
+        reply.finished.connect(finished)
 
     @staticmethod
     def _done(reply, callback):
