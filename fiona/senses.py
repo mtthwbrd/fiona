@@ -4,6 +4,7 @@ the weather. All network traffic goes through Qt so nothing blocks her."""
 import ctypes
 import hashlib
 import json
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -11,7 +12,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest, QSslSocket
 
 from .store import IS_LINUX, IS_MAC, IS_WIN
 
@@ -20,9 +21,18 @@ from .store import IS_LINUX, IS_MAC, IS_WIN
 # Network
 # --------------------------------------------------------------------------
 
+def use_native_tls():
+    """Windows' own TLS (Schannel) rather than whatever OpenSSL DLLs get bundled:
+    a mismatched pair from the build machine crashed her on her first HTTPS request
+    in 2.1.0. Has to happen before anything uses TLS."""
+    if IS_WIN and "schannel" in QSslSocket.availableBackends():
+        QSslSocket.setActiveBackend("schannel")
+
+
 class Net(QObject):
     def __init__(self):
         super().__init__()
+        use_native_tls()
         self.nam = QNetworkAccessManager(self)
 
     def _request(self, url, headers, timeout_ms):
@@ -75,8 +85,8 @@ class Net(QObject):
             reply.deleteLater()
             try:
                 callback(state["hash"].hexdigest(), state["size"], int(status), err)
-            except Exception as e:
-                print("download callback failed:", e)
+            except Exception:
+                sys.excepthook(*sys.exc_info())
 
         reply.readyRead.connect(chunk)
         reply.finished.connect(finished)
@@ -89,8 +99,8 @@ class Net(QObject):
         reply.deleteLater()
         try:
             callback(data, int(status), err)
-        except Exception as e:          # a bad response must never take her down
-            print("network callback failed:", e)
+        except Exception:               # a bad response must never take her down
+            sys.excepthook(*sys.exc_info())
 
 
 # --------------------------------------------------------------------------

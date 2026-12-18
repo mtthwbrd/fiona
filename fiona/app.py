@@ -8,7 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from . import __version__, sprites
-from .store import config_dir
+from .store import IS_WIN, config_dir
 
 
 def main():
@@ -37,6 +37,7 @@ def main():
     if not lock.tryLock(200):
         print("Fiona is already running.")
         return
+    crash_log()
     from .cat import Fiona
     cat = Fiona(app)
     cat.start()
@@ -45,19 +46,58 @@ def main():
     sys.exit(code)
 
 
+def crash_log():
+    """Hard crashes and uncaught errors go to crash.log in her settings folder.
+    The packaged app has no console, so otherwise they vanish without a trace."""
+    import faulthandler
+    import threading
+    import traceback
+    from datetime import datetime
+    path = config_dir() / "crash.log"
+    try:
+        if path.exists() and path.stat().st_size > 256_000:
+            path.unlink()
+        log = open(path, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+    log.write(f"--- Fiona {__version__} started {datetime.now():%Y-%m-%d %H:%M:%S}\n")
+    faulthandler.enable(log)
+
+    def excepthook(kind, value, tb):
+        try:
+            log.write("".join(traceback.format_exception(kind, value, tb)))
+        except (OSError, ValueError):
+            pass
+        if sys.__stderr__:
+            sys.__excepthook__(kind, value, tb)
+    sys.excepthook = excepthook
+    threading.excepthook = lambda a: excepthook(a.exc_type, a.exc_value, a.exc_traceback)
+    crash_log.file = log           # keep the handle alive for faulthandler
+
+
 def selftest():
     """Exercise everything that packaging can break. Exit code 0 means fine."""
     import tempfile
     from datetime import datetime
     failures = []
+    # The windowed Windows build has no stdout, so CI reads selftest.log instead
+    report = config_dir() / "selftest.log"
+    report.write_text("", encoding="utf-8")
+
+    def say(*words):
+        line = " ".join(str(w) for w in words)
+        if sys.stdout:
+            print(line)
+        with open(report, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
 
     def check(name, fn):
         try:
             fn()
-            print("ok  ", name)
+            say("ok  ", name)
         except Exception as e:
             failures.append(name)
-            print("FAIL", name, repr(e))
+            say("FAIL", name, repr(e))
 
     def calendar():
         import icalendar
@@ -79,8 +119,23 @@ def selftest():
         IdleWatcher().seconds()
 
     def network():
+        # A real handshake: "TLS is available" passed in 2.1.0 while every request crashed
+        from PySide6.QtCore import QEventLoop, QTimer
         from PySide6.QtNetwork import QSslSocket
+        from .senses import Net
+        net = Net()
+        if IS_WIN:
+            assert QSslSocket.activeBackend() == "schannel", QSslSocket.activeBackend()
         assert QSslSocket.supportsSsl(), "no TLS backend"
+        for attempt in range(2):            # one retry, so a network blip doesn't sink a release
+            loop, got = QEventLoop(), []
+            net.get("https://api.github.com/",
+                    lambda data, status, err: (got.append((status, err)), loop.quit()), timeout_ms=20000)
+            QTimer.singleShot(25000, loop.quit)
+            loop.exec()
+            if got and got[0][0]:
+                return
+        raise AssertionError(got or "no answer from api.github.com")
 
     def brain():
         from .brain import understand_locally

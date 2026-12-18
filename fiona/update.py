@@ -154,7 +154,10 @@ while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
 mnt=$(mktemp -d) || exit 1
 if hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null; then
     if [ -d "$mnt/Fiona.app" ] && ditto "$mnt/Fiona.app" "$app.new"; then
-        rm -rf "$app.old" && mv "$app" "$app.old" && mv "$app.new" "$app" && rm -rf "$app.old"
+        rm -rf "$app.old"
+        if mv "$app" "$app.old"; then
+            if mv "$app.new" "$app"; then rm -rf "$app.old"; else mv "$app.old" "$app"; fi
+        fi
     fi
     hdiutil detach "$mnt" >/dev/null
 fi

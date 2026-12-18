@@ -17,6 +17,11 @@ a = Analysis(
     excludes=["tkinter", "unittest", "pydoc_data"],
     noarchive=False,
 )
+if sys.platform == "win32":
+    # Qt uses Windows' own TLS there (senses.use_native_tls). OpenSSL DLLs that
+    # PyInstaller picks up from the build machine crashed 2.1.0, so leave them out.
+    a.binaries = [b for b in a.binaries
+                  if not os.path.basename(b[0]).lower().startswith(("libssl-3-x64", "libcrypto-3-x64"))]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Fiona", console=False,
           icon=icon, upx=False)
