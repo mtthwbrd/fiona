@@ -1,0 +1,122 @@
+name: Build Fiona
+
+# Publish a release on GitHub (Releases > Draft a new release, new tag like v2.0.0)
+# and this builds everything and attaches the installers to it.
+# "Run workflow" on the Actions tab builds without releasing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows
+          - os: macos-15
+            target: mac-apple-silicon
+          - os: macos-15-intel
+            target: mac-intel
+          - os: ubuntu-22.04          # older glibc, so the AppImage runs on more distros
+            target: linux
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="dev-${GITHUB_SHA::7}"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Linux libraries Qt needs at build time
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xkb1 libegl1 libgl1 libdbus-1-3 file
+
+      - name: Install
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Icons
+        shell: bash
+        run: |
+          mkdir -p build out
+          python run_fiona.py --icon build/fiona.png
+          python run_fiona.py --icon build/fiona.ico
+          python run_fiona.py --icon build/fiona.icns
+
+      - name: Build
+        run: pyinstaller --noconfirm fiona.spec
+
+      - name: Self-test the packaged app (Linux)
+        if: runner.os == 'Linux'
+        run: dist/Fiona/Fiona --selftest
+
+      - name: Self-test the packaged app (Mac)
+        if: runner.os == 'macOS'
+        run: dist/Fiona.app/Contents/MacOS/Fiona --selftest
+
+      - name: Self-test the packaged app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Fiona\Fiona.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVERSION=$env:VERSION" packaging\windows\fiona.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed" }
+
+      - name: Mac disk image
+        if: runner.os == 'macOS'
+        run: |
+          # Ad-hoc signature so Apple Silicon will run it. Not notarised (that needs a paid Apple account).
+          codesign --force --deep --sign - dist/Fiona.app
+          mkdir -p dmg
+          cp -R dist/Fiona.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Fiona -srcfolder dmg -ov -format UDZO "out/Fiona-${VERSION}-${{ matrix.target }}.dmg"
+
+      - name: Linux AppImage
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/build-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiona-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: out/*

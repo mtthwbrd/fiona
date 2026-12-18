@@ -1,0 +1,95 @@
+"""Entry point: python -m fiona, or the packaged app."""
+
+import signal
+import sys
+
+from PySide6.QtCore import QLockFile
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QApplication
+
+from . import sprites
+from .store import config_dir
+
+
+def main():
+    argv = sys.argv
+    if "--icon" in argv:                  # used by the build to make app icons
+        app = QGuiApplication(argv)
+        path = argv[argv.index("--icon") + 1]
+        if not sprites.icon_image(256).save(path):
+            sys.exit(f"Couldn't write {path}")
+        return
+    if "--preview" in argv:
+        app = QGuiApplication(argv)
+        i = argv.index("--preview")
+        sprites.preview_sheet(argv[i + 1] if len(argv) > i + 1 else "fiona-sheet.png")
+        return
+
+    if "--selftest" in argv:              # run by CI against the packaged app
+        app = QGuiApplication(argv)
+        sys.exit(selftest())
+
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    app = QApplication(argv)
+    app.setApplicationName("Fiona")
+    app.setQuitOnLastWindowClosed(False)
+    lock = QLockFile(str(config_dir() / "fiona.lock"))
+    if not lock.tryLock(200):
+        print("Fiona is already running.")
+        return
+    from .cat import Fiona
+    cat = Fiona(app)
+    cat.start()
+    code = app.exec()
+    lock.unlock()
+    sys.exit(code)
+
+
+def selftest():
+    """Exercise everything that packaging can break. Exit code 0 means fine."""
+    import tempfile
+    from datetime import datetime
+    failures = []
+
+    def check(name, fn):
+        try:
+            fn()
+            print("ok  ", name)
+        except Exception as e:
+            failures.append(name)
+            print("FAIL", name, repr(e))
+
+    def calendar():
+        import icalendar
+        import recurring_ical_events
+        ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\n"
+               b"DTSTART;TZID=Europe/London:20260101T090000\r\nDURATION:PT1H\r\n"
+               b"RRULE:FREQ=DAILY\r\nSUMMARY:Test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        cal = icalendar.Calendar.from_ical(ics)
+        evs = recurring_ical_events.of(cal).between(datetime(2026, 6, 1), datetime(2026, 6, 3))
+        assert len(evs) == 2, len(evs)
+
+    def sound():
+        from .sound import _make_purr
+        with tempfile.TemporaryDirectory() as d:
+            _make_purr(d + "/p.wav", 0.5, seconds=0.3)
+
+    def idle():
+        from .senses import IdleWatcher
+        IdleWatcher().seconds()
+
+    def network():
+        from PySide6.QtNetwork import QSslSocket
+        assert QSslSocket.supportsSsl(), "no TLS backend"
+
+    def brain():
+        from .brain import understand_locally
+        assert understand_locally("remind me to test at 3", datetime(2026, 1, 1, 10), 25)[1]
+
+    check("sprites", lambda: sprites.build_frames(3, 1.0, "christmas"))
+    check("calendar", calendar)
+    check("sound", sound)
+    check("idle", idle)
+    check("tls", network)
+    check("brain", brain)
+    return 1 if failures else 0
