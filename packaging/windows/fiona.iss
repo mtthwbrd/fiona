@@ -38,6 +38,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\Fiona.exe"; Description: "Meet Fiona"; Flags: nowait postinstall skipifsilent
+; When she updates herself the install is silent: start her again afterwards
+Filename: "{app}\Fiona.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM Fiona.exe /F"; Flags: runhidden; RunOnceId: "StopFiona"

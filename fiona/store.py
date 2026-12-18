@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -54,6 +55,7 @@ DEFAULT_CONFIG = {
     "model": "claude-haiku-5-5",
     "personality": DEFAULT_PERSONALITY,
     "memory_photo": "",
+    "auto_update": True,                # look for a new version once a day
 }
 
 
@@ -139,25 +141,59 @@ def guess_first_name():
 # --------------------------------------------------------------------------
 
 class Memory:
+    """Who she is: kept across restarts and updates. Keys this version doesn't
+    know (from a newer one) are kept as they are. If the file is ever
+    unreadable it's moved aside, not overwritten, and yesterday's backup is used."""
+
     KEEP_DAYS = 60
+    SCHEMA = 1                      # bump, and migrate in _load, if a field changes meaning
+    FIELDS = {"first_day": str, "affection": (int, float), "days": dict, "reminders": list,
+              "flags": dict}
 
     def __init__(self):
         self.path = config_dir() / "memory.json"
-        try:
-            self.data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.data = {}
+        self.backup = self.path.with_name("memory.backup.json")
+        self.recovered = False      # True if she came back from the backup
+        self._backed_up = None
+        self.data = self._load()
+        for key, kind in self.FIELDS.items():
+            if key in self.data and not isinstance(self.data[key], kind):
+                del self.data[key]  # one bad field shouldn't cost her everything else
+        self.data.setdefault("schema", self.SCHEMA)
         self.data.setdefault("first_day", date.today().isoformat())
         self.data.setdefault("affection", 25.0)      # 0..100, how much she trusts you
         self.data.setdefault("days", {})
         self.data.setdefault("reminders", [])        # [{"due": iso, "text": str}]
         self.data.setdefault("flags", {})            # one-off things she has said
 
+    def _load(self):
+        for p in (self.path, self.backup):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("not a dict")
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError):
+                if p == self.path:
+                    try:
+                        p.replace(p.with_name(f"memory.broken-{datetime.now():%Y%m%d-%H%M%S}.json"))
+                    except OSError:
+                        pass
+                continue
+            self.recovered = p == self.backup
+            return data
+        return {}
+
     def save(self):
         days = self.data["days"]
         for k in sorted(days)[:-self.KEEP_DAYS]:
             del days[k]
         try:
+            today = date.today().isoformat()
+            if self._backed_up != today and self.path.exists():
+                shutil.copyfile(self.path, self.backup)
+                self._backed_up = today
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
             tmp.replace(self.path)
