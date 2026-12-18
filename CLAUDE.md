@@ -23,6 +23,7 @@ A desktop pet cat, made in memory of a real cat called Fiona. She lives along th
   - `Weather` uses Open-Meteo, with no key needed.
   - `Calendar` reads iCal links and expands them with `recurring_ical_events` on a worker thread, handing the results back through a Qt signal.
 - `brain.py`: talking. With an API key it calls the Claude Messages API through `Net` with tools (`set_reminder`, `start_focus`, `log_water`, `log_meal`, `quiet`), which come back to `cat.py` as action dicts. Without a key, offline or on an API error, `understand_locally()` parses plain requests: "remind me to call the garage at 3", "focus 45", "I've had lunch", "shh".
+- `routine.py`: no Qt. Your routine as she learns it (more below).
 - `update.py`: updating from GitHub releases (more below).
 - `store.py`: no Qt. `config.json` (`DEFAULT_CONFIG`, `load_config`, `save_config`), `Memory` (`memory.json`: trust, per-day counters kept 60 days, reminders, one-off flags; a daily `memory.backup.json`), start at login (registry Run key, LaunchAgent plist, XDG autostart), and the `IS_WIN`/`IS_MAC`/`IS_LINUX` flags.
 - `settings.py`: the settings dialog. It edits a deep copy of the config and hands it back on Save.
@@ -123,6 +124,25 @@ She must be the same cat after every update.
 - **Compatible both ways.** `Memory` keeps keys it doesn't know (an older version must not drop what a newer one learned), resets only a field with the wrong type, and records a `schema` number. If a field changes meaning, bump `Memory.SCHEMA` and migrate in `_load`; never reinterpret old data silently.
 - **Recovering from damage.** If `memory.json` won't parse, it's moved to `memory.broken-<time>.json` and the daily `memory.backup.json` is used. She mentions she had "a funny turn".
 - **She saves before an update.** `cat.update_fetched` saves her memory before quitting for the installer.
+
+## Your routine
+
+`routine.py` notes a few times per day in her existing day records in `memory.json`, so the 60-day trim covers them:
+
+- `first` and `last`: when she first and last saw you active.
+- `ate`: when you clicked that you'd eaten each meal.
+- `away`: each break of at least `away_minutes`, as `[start, minutes]`, up to 12 a day.
+
+Her day runs from 04:00 to 04:00, so a late night counts with the day before. That day key can differ from the calendar date the counters use, between midnight and 04:00. "Usual" is a median over the last 6 records for the same weekday (at least 3 needed), falling back to the last 10 weekdays or weekend days (at least 4). Today never counts.
+
+What she does with it (`cat.py`):
+
+- The morning greeting notices if you're 75 minutes or more earlier or later than usual.
+- After 21:00, an hour past your usual finish, she says once that you're not normally up this late.
+- If you usually eat a meal 30 minutes or more after its time, her first yowl sometimes admits it. She still yowls on time.
+- During a regular break, she wakes up in the last 5 minutes before you usually get back (`wait_for_you`), and sometimes says so when you return.
+
+Without learned data none of this draws a random number, so the single-display trace stays byte-identical. **Settings, What she's learned, Forget my routine** clears it all (`cat.forget_routine`).
 
 ## Who she is
 
