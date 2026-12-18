@@ -4,6 +4,7 @@ the weather. All network traffic goes through Qt so nothing blocks her."""
 import ctypes
 import hashlib
 import json
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -84,8 +85,8 @@ class Net(QObject):
             reply.deleteLater()
             try:
                 callback(state["hash"].hexdigest(), state["size"], int(status), err)
-            except Exception as e:
-                print("download callback failed:", e)
+            except Exception:
+                sys.excepthook(*sys.exc_info())
 
         reply.readyRead.connect(chunk)
         reply.finished.connect(finished)
@@ -98,8 +99,8 @@ class Net(QObject):
         reply.deleteLater()
         try:
             callback(data, int(status), err)
-        except Exception as e:          # a bad response must never take her down
-            print("network callback failed:", e)
+        except Exception:               # a bad response must never take her down
+            sys.excepthook(*sys.exc_info())
 
 
 # --------------------------------------------------------------------------

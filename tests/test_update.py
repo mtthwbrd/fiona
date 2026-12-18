@@ -313,7 +313,9 @@ def test_windows_uses_its_own_tls(qapp):
 def test_crash_log_records_uncaught_errors(monkeypatch):
     import sys
     from fiona import app, store
+    import threading
     monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     app.crash_log()
     try:
         raise ValueError("a test error")
@@ -322,5 +324,23 @@ def test_crash_log_records_uncaught_errors(monkeypatch):
     text = (store.config_dir() / "crash.log").read_text(encoding="utf-8")
     assert "Fiona" in text and "ValueError: a test error" in text
     import faulthandler
-    faulthandler.disable()
-    app.crash_log.file.close()
+    faulthandler.enable(sys.__stderr__)
+    threading.excepthook = threading.__excepthook__
+    getattr(app.crash_log, "file", None) and app.crash_log.file.close()
+
+
+def test_network_callback_errors_reach_the_crash_log(monkeypatch):
+    # The packaged app has no console: a print() here used to vanish
+    import sys
+    from PySide6.QtNetwork import QNetworkReply
+    from fiona.senses import Net
+    seen = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: seen.append(a[0]))
+
+    class Reply:
+        def readAll(self): return b"{}"
+        def attribute(self, _): return 200
+        def error(self): return QNetworkReply.NoError
+        def deleteLater(self): pass
+    Net._done(Reply(), lambda *a: {}["missing"])
+    assert seen == [KeyError]
