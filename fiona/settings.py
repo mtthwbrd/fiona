@@ -98,7 +98,7 @@ def _rows(table):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, cfg, parent=None, check_now=None):
+    def __init__(self, cfg, parent=None, check_now=None, forget=None):
         super().__init__(parent)
         self.setWindowTitle("Fiona's settings")
         self.setMinimumWidth(520)
@@ -135,6 +135,17 @@ class SettingsDialog(QDialog):
         check.clicked.connect(lambda: check_now(self._update_report))
         f.addRow("Updates", self._pair(self.auto_update, check))
         f.addRow("", self.update_note)
+        forget_btn = QPushButton("Forget my routine")
+        forget_btn.setToolTip("When you usually start, finish, eat and take breaks. "
+                              "She starts learning again from today.")
+        forget_btn.setEnabled(forget is not None)
+
+        def forget_now():
+            forget()
+            forget_btn.setText("Forgotten")
+            forget_btn.setEnabled(False)
+        forget_btn.clicked.connect(forget_now)
+        f.addRow("What she's learned", forget_btn)
         photo_row = QWidget()
         pl = QHBoxLayout(photo_row)
         pl.setContentsMargins(0, 0, 0, 0)

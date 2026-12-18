@@ -12,7 +12,7 @@ from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import (QDialog, QLabel, QLineEdit, QMenu, QSystemTrayIcon, QVBoxLayout,
                                QWidget)
 
-from . import __version__, desktop, sprites, update
+from . import __version__, desktop, routine, sprites, update
 from .brain import Brain, describe_due
 from .senses import Calendar, IdleWatcher, Net, Weather
 from .settings import SettingsDialog
@@ -41,6 +41,8 @@ MEAL_LINES = [["Mrrrow? It's {meal} time.", "Is it {meal}? I think it's {meal}."
               ["MEEEOOOOOW.", "MRROOOOOW. FOOD."],
               ["I am wasting away. {Meal}. Now."]]
 FED = ["*satisfied tail*", "Prrrp. Thank you.", "*licks lips*", "Good. Carry on."]
+LATE_EATER = ["{Meal}. I know you'll be ages. I'm saying it anyway.",
+              "{Meal}. I know, you never eat till later. Still."]
 
 
 def _factor(screen):
@@ -144,6 +146,9 @@ class Fiona(QWidget):
         self.play_until = 0.0
         self.user_away = False
         self.away_started = 0.0
+        self.expect_back = None     # minutes after 04:00 you usually get back, if she knows
+        self.waiting = False        # she's woken up to wait for you
+        self.late_said = None       # the day she last said you're up late
 
         # day
         self.active_water = self.active_stretch = 0
@@ -1040,12 +1045,19 @@ class Fiona(QWidget):
         if not self.user_away and idle >= self.cfg["away_minutes"] * 60:
             self.user_away = True
             self.away_started = mono - idle
+            left = now - timedelta(seconds=idle)
+            self.expect_back = routine.usual_return(self.mem.data["days"], routine.day_of(left),
+                                                    routine.mins(left))
+            self.waiting = False
             if self.state in ("sit", "groom", "walk") and not self.meal:
                 self.go_to_sleep(near_you=False)
         elif self.user_away and idle < 5:
             self.user_away = False
             self.welcome_back(mono - self.away_started)
+        if self.user_away:
+            self.wait_for_you(now)
         if not self.user_away and idle < 60:
+            routine.seen(self.mem.data["days"], now)
             self.active_water += 1
             self.active_stretch += 1
             self.active_acc += 1
@@ -1073,11 +1085,39 @@ class Fiona(QWidget):
             return
         self.check_nudges(now)
         self.check_daily(now)
+        self.check_late(now)
         self.check_bedtime(now, mono)
         self.check_updates(now, mono)
 
+    def wait_for_you(self, now):
+        """She knows roughly when you get back from this break, and wakes up for it."""
+        if self.waiting or self.expect_back is None:
+            return
+        if 0 <= self.expect_back - routine.mins(now) <= 5:
+            self.waiting = True
+            if self.state in ("sleep", "blanket"):
+                self.set_state("yawn")
+
+    def check_late(self, now):
+        m = routine.mins(now)
+        day = routine.day_of(now)
+        if m < 17 * 60 or self.late_said == day:          # only after 21:00
+            return
+        usual = routine.usual(self.mem.data["days"], day, "last")
+        if usual is not None and m >= usual + 60:
+            self.late_said = day
+            self.say("You're not normally up this late.", seconds=6)
+
+    def forget_routine(self):
+        routine.forget(self.mem.data["days"])
+        self.expect_back, self.waiting = None, False
+        self.mem.save()
+
     def welcome_back(self, gone):
         mins = gone / 60
+        if mins >= self.cfg["away_minutes"]:
+            routine.away(self.mem.data["days"], datetime.now() - timedelta(seconds=gone), mins)
+        waited, self.waiting, self.expect_back = self.waiting, False, None
         self.active_stretch = 0                       # you've been up and about
         if self.quiet_active() or self.focus_until or self.hidden_until:
             return
@@ -1091,6 +1131,8 @@ class Fiona(QWidget):
             line = self.rng.choice(["There you are.", f"You were gone {_hm(mins)}."])
         else:
             line = self.rng.choice(["You've been ages.", "I wondered where you'd got to."])
+        if waited and self.rng.random() < 0.5:
+            line = "Thought you'd be about now."
         self.say(line, seconds=5)
         if self.mem.affection > 50 and self.state in ("sit", "sleep", "blanket") and self.rng.random() < 0.5:
             self.go_to_sleep(near_you=True) if self.state != "sit" else None
@@ -1116,6 +1158,13 @@ class Fiona(QWidget):
             parts = [f"Happy Christmas{n}."]
         if h >= 5:
             self.mem.data["last_greeting"] = today.isoformat()
+            usual = routine.usual(self.mem.data["days"], routine.day_of(now), "first")
+            if usual is not None and not startup:
+                early = usual - routine.mins(now)
+                if early >= 75:
+                    parts.append("You're early.")
+                elif early <= -75:
+                    parts.append(self.rng.choice(["Lie-in?", "Late start."]))
             if self.weather.summary():
                 parts.append(self.weather.summary())
             elif self.cfg["weather_place"]:
@@ -1211,14 +1260,32 @@ class Fiona(QWidget):
     def yowl(self):
         meal = self.meal["name"]
         line = self.rng.choice(MEAL_LINES[self.meal["level"]]).format(meal=meal, Meal=meal.capitalize())
+        if self.meal["level"] == 0 and self.eats_late(meal) and self.rng.random() < 0.5:
+            line = self.rng.choice(LATE_EATER).format(Meal=meal.capitalize())
         self.bubble = None if (self.bubble and self.bubble["chatter"]) else self.bubble
         self.say(line, seconds=30, action=self.fed, label="Click when you've eaten",
                  loud=self.meal["level"] >= 1)
         if self.state != "away":
             self.set_state("meow", 30)
 
+    def eats_late(self, meal):
+        """You usually eat this a good half hour after she starts asking."""
+        now = datetime.now()
+        usual = routine.usual_meal(self.mem.data["days"], routine.day_of(now), meal)
+        if usual is None:
+            return False
+        for m in self.cfg["meals"]:
+            if (m.get("name") or "food") == meal:
+                try:
+                    hh, mm = parse_hhmm(m["time"])
+                except (ValueError, KeyError):
+                    continue
+                return usual - routine.mins(now.replace(hour=hh, minute=mm)) >= 30
+        return False
+
     def fed(self):
         if self.meal:
+            routine.ate(self.mem.data["days"], datetime.now(), self.meal["name"])
             self.meal = None
         self.mem.bump("meals")
         self.mem.warm(1)
@@ -1489,7 +1556,7 @@ class Fiona(QWidget):
                 self.hide_for(24 * 60)
 
     def open_settings(self):
-        dlg = SettingsDialog(self.cfg, check_now=self.check_updates_now)
+        dlg = SettingsDialog(self.cfg, check_now=self.check_updates_now, forget=self.forget_routine)
         if dlg.exec() != QDialog.Accepted:
             return
         try:
