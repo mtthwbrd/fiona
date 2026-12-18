@@ -294,7 +294,9 @@ class Fiona(QWidget):
         self.x = self.rng.uniform(lo + (hi - lo) * 0.3, lo + (hi - lo) * 0.8)
         self.move(round(self.x), round(self.y))
         self.show()
-        if IS_MAC:
+        # Only with real Cocoa windows: under any other Qt platform (offscreen, in
+        # tests) winId() isn't an NSView, and pyobjc crashes on it, past any except
+        if IS_MAC and QGuiApplication.platformName() == "cocoa":
             self.mac_tweaks()
         self.timer.start(TICK_MS)
         self.refresh_world()

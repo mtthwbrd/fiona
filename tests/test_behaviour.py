@@ -197,3 +197,17 @@ def test_a_transient_window_resize_doesnt_move_her(cat, monkeypatch):
     for _ in range(3):
         cat.tick()
     assert cat.state == "walk" and cat.y == y
+
+
+def test_mac_window_tweaks_only_with_real_cocoa_windows(qapp, clock, pointer, monkeypatch):
+    # Under offscreen, winId() isn't an NSView and pyobjc would crash the process
+    import fiona.cat as cat_mod
+    monkeypatch.setattr(cat_mod, "IS_MAC", True)
+    called = []
+    monkeypatch.setattr(cat_mod.Fiona, "mac_tweaks", lambda self: called.append(1))
+    f = cat_mod.Fiona(qapp)
+    f.start()
+    f.timer.stop()
+    assert called == []
+    f.hide()
+    f.deleteLater()
