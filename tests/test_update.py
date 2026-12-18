@@ -297,3 +297,30 @@ def test_check_now_from_source(cat):
     notes = []
     cat.check_updates_now(notes.append)        # tests run from source
     assert "git pull" in notes[-1]
+
+
+def test_windows_uses_its_own_tls(qapp):
+    # 2.1.0 crashed on its first HTTPS request with OpenSSL DLLs from the build machine
+    from PySide6.QtNetwork import QSslSocket
+    from fiona.senses import Net
+    from fiona.store import IS_WIN
+    net = Net()
+    if IS_WIN:
+        assert QSslSocket.activeBackend() == "schannel"
+    assert net
+
+
+def test_crash_log_records_uncaught_errors(monkeypatch):
+    import sys
+    from fiona import app, store
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    app.crash_log()
+    try:
+        raise ValueError("a test error")
+    except ValueError:
+        sys.excepthook(*sys.exc_info())
+    text = (store.config_dir() / "crash.log").read_text(encoding="utf-8")
+    assert "Fiona" in text and "ValueError: a test error" in text
+    import faulthandler
+    faulthandler.disable()
+    app.crash_log.file.close()

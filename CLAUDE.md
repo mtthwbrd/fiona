@@ -7,7 +7,7 @@ A desktop pet cat, made in memory of a real cat called Fiona. She lives along th
 ## Modules (`fiona/`)
 
 - `boot.py`: environment set-up that must happen before Qt is imported. Tool runs (`--icon`, `--preview`, `--selftest`) get `QT_QPA_PLATFORM=offscreen`. Linux under Wayland is forced to `xcb` (XWayland), because native Wayland won't let an app place its own windows.
-- `app.py`: entry point. `main()` holds a `QLockFile` so only one Fiona runs. `--icon PATH` writes an app icon (`.png`, `.ico`, `.icns`), `--preview [PATH]` draws every sprite to a sheet, and `--selftest` checks what packaging can break (sprites, calendar libraries, purr synthesis, idle detection, TLS, the offline parser). CI runs `--selftest` against each packaged build.
+- `app.py`: entry point. `main()` holds a `QLockFile` so only one Fiona runs, and `crash_log()` sends hard crashes (`faulthandler`) and uncaught errors to `crash.log` in her settings folder, since the packaged app has no console. `--icon PATH` writes an app icon (`.png`, `.ico`, `.icns`), `--preview [PATH]` draws every sprite to a sheet, and `--selftest` checks what packaging can break (sprites, calendar libraries, purr synthesis, idle detection, a real HTTPS request to api.github.com, the offline parser, the updater). CI runs `--selftest` against each packaged build.
 - `sprites.py`: procedural pixel art. Every pose is drawn onto a 48 x 40 grid facing right, feet on row 38, outlined in mid-grey so she reads on light and dark wallpaper, then rendered at `block` device pixels per grid cell and mirrored for facing left. Her markings come from photos: black, white on one side of the muzzle and the chin running into a big bib, a thin white streak beside one eye, white toes, pale yellow-green eyes, long white whiskers (drawn smooth in `cat.py`, not as pixels). Each `Frame` carries the head position and opaque bounding box that petting zones and speech bubbles use. Hats: Christmas (1 to 26 December), party (birthdays).
 - `cat.py`: Fiona herself, a frameless, always-on-top, translucent `QWidget`.
   - **Behaviour state machine.** `tick()` runs every 100 ms. States: `sit`, `walk`, `groom`, `sleep`, `blanket`, `stretch`, `yawn`, `meow`, `crouch`, `pounce`, `kick`, `held`, `fall`, `hop`, `away`. `set_state()` picks a duration and `next_state()` picks what comes next (weighted, with forced chains: sleep goes to yawn, then stretch, then sit; crouch goes to pounce).
@@ -19,7 +19,7 @@ A desktop pet cat, made in memory of a real cat called Fiona. She lives along th
 - `desktop.py`: pure geometry, no Qt. How displays fit together: neighbours, routes, where she steps over and whether that's a walk, a drop or a hop.
 - `senses.py`: what she perceives.
   - `IdleWatcher` reads seconds since the last input: `GetLastInputInfo` on Windows, CoreGraphics on macOS, Mutter or KDE over D-Bus, or XScreenSaver on Linux. It falls back to cursor movement.
-  - `Net` wraps `QNetworkAccessManager`; callbacks run on the UI thread.
+  - `Net` wraps `QNetworkAccessManager`; callbacks run on the UI thread. On Windows it switches Qt to Schannel (`use_native_tls()`) before any TLS is used.
   - `Weather` uses Open-Meteo, with no key needed.
   - `Calendar` reads iCal links and expands them with `recurring_ical_events` on a worker thread, handing the results back through a Qt signal.
 - `brain.py`: talking. With an API key it calls the Claude Messages API through `Net` with tools (`set_reminder`, `start_focus`, `log_water`, `log_meal`, `quiet`), which come back to `cat.py` as action dicts. Without a key, offline or on an API error, `understand_locally()` parses plain requests: "remind me to call the garage at 3", "focus 45", "I've had lunch", "shh".
@@ -69,6 +69,16 @@ CI (`.github/workflows/build.yml`) runs when a GitHub **release is published**, 
 The `attach` job then adds them to the release with a `SHA256SUMS` file. The version comes from the tag (`v2.1.0` becomes `2.1.0`) and is stamped into `fiona/__init__.py` in the build. A release tag must be `vX.Y.Z`. Other builds are `dev-<sha>` and never update themselves. Never publish a release unless asked.
 
 The repo is public. Anything committed is published, history included.
+
+Lessons from 2.1.0, which shipped broken:
+
+- **A packaged check must do the real thing.** "TLS is available" passed while every HTTPS request crashed: PyInstaller had bundled the build machine's OpenSSL DLLs. Windows now uses Schannel, `fiona.spec` leaves those DLLs out, and `--selftest` makes a real request.
+- **Offscreen is not a real window.** Mac-only code that touches the native window (`mac_tweaks`) only runs when `QGuiApplication.platformName() == "cocoa"`; pyobjc segfaults on an offscreen `winId()`.
+- Before telling the user to release, start **Actions, Build Fiona, Run workflow** on the branch and wait for all four builds to go green.
+
+## When she crashes
+
+Look at `crash.log` in her settings folder first. On Windows, Event Viewer's Application log also records `Fiona.exe` faults (Event ID 1000) with the faulting DLL; the start time is in the event, so the seconds she ran point at what she was doing (the first update check is 3 minutes after start-up). Her memory is saved atomically, so a crash loses at most the last few minutes of counters.
 
 ## Rules
 

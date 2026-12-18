@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest, QSslSocket
 
 from .store import IS_LINUX, IS_MAC, IS_WIN
 
@@ -20,9 +20,18 @@ from .store import IS_LINUX, IS_MAC, IS_WIN
 # Network
 # --------------------------------------------------------------------------
 
+def use_native_tls():
+    """Windows' own TLS (Schannel) rather than whatever OpenSSL DLLs get bundled:
+    a mismatched pair from the build machine crashed her on her first HTTPS request
+    in 2.1.0. Has to happen before anything uses TLS."""
+    if IS_WIN and "schannel" in QSslSocket.availableBackends():
+        QSslSocket.setActiveBackend("schannel")
+
+
 class Net(QObject):
     def __init__(self):
         super().__init__()
+        use_native_tls()
         self.nam = QNetworkAccessManager(self)
 
     def _request(self, url, headers, timeout_ms):
