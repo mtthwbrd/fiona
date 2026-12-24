@@ -134,6 +134,26 @@ def test_with_a_key_she_uses_claude_and_its_tools(clock):
     assert b.history[-1] == {"role": "assistant", "content": "Mrrp. Fine."}
 
 
+def test_effort_is_only_sent_to_models_that_take_it(clock):
+    def sent(model):
+        net = FakeNet(b'{"content": []}')
+        Brain(net).ask("hello", {"api_key": "k", "model": model}, "", lambda r, a: None)
+        return net.sent[1].get("output_config")
+
+    assert sent("claude-sonnet-5-6") == sent("claude-haiku-5-5") == {"effort": "low"}
+    assert sent("claude-haiku-4-5") is None
+    assert sent("claude-sonnet-4-5") is None
+
+
+def test_thinking_blocks_are_never_spoken(clock):
+    net = FakeNet(b'{"content": [{"type": "thinking", "thinking": "", "signature": "x"},'
+                  b' {"type": "text", "text": "Mrow."}]}')
+    got = []
+    Brain(net).ask("hello", {"api_key": "k", "model": "claude-sonnet-5-6"}, "",
+                   lambda r, a: got.append((r, a)))
+    assert got == [("Mrow.", [])]
+
+
 def test_a_bad_key_falls_back_to_the_local_parser(clock):
     got = []
     Brain(FakeNet(b'{"error": {"message": "invalid x-api-key"}}', 401)).ask(

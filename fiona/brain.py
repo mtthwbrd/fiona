@@ -18,12 +18,14 @@ import re
 from datetime import datetime, timedelta
 
 API_URL = "https://api.anthropic.com/v1/messages"
+NO_EFFORT = ("claude-haiku-4-5", "claude-sonnet-4-5")    # these reject the effort setting
 
 TOOLS = [
     {
         "name": "set_reminder",
         "description": "Remind the person about something later today or on a later day. "
-                       "Give either in_minutes, or time (24h HH:MM) with an optional date.",
+                       "Give either in_minutes, or time (24h HH:MM) with an optional date. "
+                       "If they didn't say when, ask them instead of using this.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -187,13 +189,18 @@ class Brain:
             done(reply, actions)
             return
         messages = self.history + [{"role": "user", "content": text}]
+        model = cfg.get("model") or "claude-haiku-5-5"
         body = {
-            "model": cfg.get("model") or "claude-haiku-5-5",
-            "max_tokens": 400,
+            "model": model,
+            # Current models think before replying, and thinking counts against
+            # max_tokens, so leave room.
+            "max_tokens": 2000,
             "system": system_prompt(cfg.get("name_resolved", ""), cfg.get("personality", ""), context),
             "tools": TOOLS,
             "messages": messages,
         }
+        if not model.startswith(NO_EFFORT):
+            body["output_config"] = {"effort": "low"}       # keeps her quick and cheap
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
 
         def got(data, status, err):
