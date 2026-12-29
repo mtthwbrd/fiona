@@ -4,6 +4,9 @@ the weather. All network traffic goes through Qt so nothing blocks her."""
 import ctypes
 import hashlib
 import json
+import os
+import socket
+import struct
 import sys
 import threading
 import time
@@ -107,6 +110,88 @@ class Net(QObject):
 # Are you there?
 # --------------------------------------------------------------------------
 
+class WaylandIdle:
+    """Idle time from the compositor, through ext-idle-notify-v1 (KDE Plasma, Sway,
+    Hyprland...). Wayland won't say how long you've been idle, only when you stop
+    and start, so this keeps track in between.
+
+    It's five small messages, so it talks to the socket directly: pywayland crashed
+    the interpreter, and Qt has no API for this."""
+    AFTER = 1000                    # ms without input before the compositor says so
+    REGISTRY, SYNC, SEAT, NOTIFIER, NOTIFICATION = range(2, 7)     # our object ids
+
+    def __init__(self):
+        path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), os.environ["WAYLAND_DISPLAY"])
+        self.since = None           # when input stopped, or None while you're active
+        self.buffer = b""
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(1)
+            self.sock.connect(path)
+            self._subscribe()
+            self.sock.setblocking(False)
+        except Exception:
+            self.sock.close()
+            raise
+
+    def _send(self, obj, opcode, body):
+        self.sock.sendall(struct.pack("=II", obj, (8 + len(body)) << 16 | opcode) + body)
+
+    def _events(self):
+        """The complete messages received so far, as (object, opcode, body)."""
+        while len(self.buffer) >= 8:
+            obj, word = struct.unpack_from("=II", self.buffer)
+            size = word >> 16
+            if size < 8:
+                raise OSError("bad Wayland message")
+            if len(self.buffer) < size:
+                return
+            body, self.buffer = self.buffer[8:size], self.buffer[size:]
+            if obj == 1 and word & 0xFFFF == 0:
+                raise OSError("Wayland protocol error")
+            yield obj, word & 0xFFFF, body
+
+    def _receive(self):
+        data = self.sock.recv(65536)
+        if not data:
+            raise OSError("the compositor hung up")
+        self.buffer += data
+
+    def _subscribe(self):
+        self._send(1, 1, struct.pack("=I", self.REGISTRY))      # wl_display.get_registry
+        self._send(1, 0, struct.pack("=I", self.SYNC))          # answered after the last global
+        found = {}
+        listed = False
+        while not listed:
+            self._receive()
+            for obj, opcode, body in self._events():
+                if obj == self.REGISTRY and opcode == 0:
+                    name, length = struct.unpack_from("=II", body)
+                    interface = body[8:8 + length - 1]
+                    found.setdefault(interface, (name, struct.unpack("=I", body[-4:])[0]))
+                elif obj == self.SYNC:
+                    listed = True
+        version = min(found[b"ext_idle_notifier_v1"][1], 2)     # KeyError: not supported here
+        for interface, ver, new_id in ((b"wl_seat", 1, self.SEAT),
+                                       (b"ext_idle_notifier_v1", version, self.NOTIFIER)):
+            text = interface + b"\0"
+            self._send(self.REGISTRY, 0, struct.pack("=II", found[interface][0], len(text))
+                       + text.ljust((len(text) + 3) // 4 * 4, b"\0") + struct.pack("=II", ver, new_id))
+        # Version 2 can ignore idle inhibitors, so a film playing doesn't count as you
+        self._send(self.NOTIFIER, version, struct.pack("=III", self.NOTIFICATION, self.AFTER, self.SEAT))
+
+    def seconds(self):
+        try:
+            while True:
+                self._receive()
+        except BlockingIOError:
+            pass
+        for obj, opcode, _ in self._events():
+            if obj == self.NOTIFICATION:                        # 0 is idled, 1 is resumed
+                self.since = time.monotonic() - self.AFTER / 1000 if opcode == 0 else None
+        return 0.0 if self.since is None else time.monotonic() - self.since
+
+
 class IdleWatcher:
     """Seconds since the last keyboard or mouse input, system-wide."""
 
@@ -115,7 +200,7 @@ class IdleWatcher:
         self._last_pos = None
         self._last_move = time.monotonic()
         for setup in (self._setup_win, self._setup_mac, self._setup_gnome,
-                      self._setup_kde, self._setup_xss):
+                      self._setup_kde, self._setup_wayland, self._setup_xss):
             try:
                 if setup():
                     break
@@ -192,6 +277,18 @@ class IdleWatcher:
         return IS_LINUX and self._dbus("org.freedesktop.ScreenSaver", "/ScreenSaver",
                                        "org.freedesktop.ScreenSaver", "GetSessionIdleTime", 0.001)
 
+    def _setup_wayland(self):
+        # KDE's D-Bus call says NotSupported on Wayland
+        if not (IS_LINUX and os.environ.get("WAYLAND_DISPLAY")):
+            return False
+        watch = WaylandIdle()
+
+        def wayland_idle():
+            return watch.seconds()
+        wayland_idle()
+        self._fn = wayland_idle
+        return True
+
     def _setup_xss(self):
         if not IS_LINUX:
             return False
@@ -203,12 +300,19 @@ class IdleWatcher:
         x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
         xss = ctypes.cdll.LoadLibrary("libXss.so.1")
         x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
         x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
         x11.XDefaultRootWindow.restype = ctypes.c_ulong
         xss.XScreenSaverAllocInfo.restype = ctypes.POINTER(Info)
         xss.XScreenSaverQueryInfo.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(Info)]
         dpy = x11.XOpenDisplay(None)
         if not dpy:
+            return False
+        xss.XScreenSaverQueryExtension.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                                                   ctypes.POINTER(ctypes.c_int)]
+        if not xss.XScreenSaverQueryExtension(dpy, ctypes.byref(ctypes.c_int()),
+                                              ctypes.byref(ctypes.c_int())):
+            x11.XCloseDisplay(dpy)      # XWayland hasn't got it, and the idle time would always be 0
             return False
         root = x11.XDefaultRootWindow(dpy)
         info = xss.XScreenSaverAllocInfo()
