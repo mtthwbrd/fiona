@@ -50,9 +50,13 @@ def _factor(screen):
     return 1.0 if IS_MAC else screen.devicePixelRatio()
 
 
+def _count(n, unit):
+    return f"{n} {unit}" if n == 1 else f"{n} {unit}s"
+
+
 def _hm(mins):
     mins = int(mins)
-    return f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins} minutes"
+    return f"{mins // 60}h {mins % 60}m" if mins >= 60 else _count(mins, "minute")
 
 
 class TalkBox(QLineEdit):
@@ -1497,7 +1501,7 @@ class Fiona(QWidget):
                 f"{describe_due(datetime.fromisoformat(r['due']), now)} {r['text']}" for r in rems) + ".")
         if self.weather.summary():
             parts.append("Weather today: " + self.weather.summary())
-        parts.append(f"You've lived on this desktop {self.mem.days_together()} days. "
+        parts.append(f"You've lived on this desktop {_count(self.mem.days_together(), 'day')}. "
                      f"Your trust in them, 0 to 100: {round(self.mem.affection)}.")
         if now.hour >= 23 or now.hour < 5:
             parts.append("It's late.")
@@ -1514,7 +1518,7 @@ class Fiona(QWidget):
             self.come_in()
         if not quietly:
             self.bubble = None
-            self.say(f"{mins} minutes. I'll be right here.", seconds=4, wake=False)
+            self.say(f"{_count(mins, 'minute')}. I'll be right here.", seconds=4, wake=False)
         self.set_state("sleep", 600)
 
     def stop_focus(self):
@@ -1588,8 +1592,8 @@ class Fiona(QWidget):
                 lay.addWidget(img)
         total_pets = sum(d.get("pets", 0) for d in self.mem.data["days"].values())
         text = QLabel(f"<h2>Fiona</h2><p>In loving memory of Fiona.</p><p>Version {__version__}</p>"
-                      f"<p>{self.mem.days_together()} days on this desktop. "
-                      f"{total_pets} pets in the last two months.</p>")
+                      f"<p>{_count(self.mem.days_together(), 'day')} on this desktop. "
+                      f"{_count(total_pets, 'pet')} in the last two months.</p>")
         text.setAlignment(Qt.AlignCenter)
         text.setWordWrap(True)
         lay.addWidget(text)

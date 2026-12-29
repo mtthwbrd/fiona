@@ -18,7 +18,7 @@ A desktop pet cat, made in memory of a real cat called Fiona. She lives along th
   - **Speech.** `say()` uses a bubble and a queue. `chatter=True` lines are droppable, others queue and can wake her.
 - `desktop.py`: pure geometry, no Qt. How displays fit together: neighbours, routes, where she steps over and whether that's a walk, a drop or a hop.
 - `senses.py`: what she perceives.
-  - `IdleWatcher` reads seconds since the last input: `GetLastInputInfo` on Windows, CoreGraphics on macOS, Mutter or KDE over D-Bus, or XScreenSaver on Linux. It falls back to cursor movement.
+  - `IdleWatcher` reads seconds since the last input: `GetLastInputInfo` on Windows, CoreGraphics on macOS, Mutter or KDE over D-Bus on Linux, then `WaylandIdle` (`ext-idle-notify-v1`, which KDE needs on Wayland), then XScreenSaver. It falls back to cursor movement.
   - `Net` wraps `QNetworkAccessManager`; callbacks run on the UI thread. On Windows it switches Qt to Schannel (`use_native_tls()`) before any TLS is used.
   - `Weather` uses Open-Meteo, with no key needed.
   - `Calendar` reads iCal links and expands them with `recurring_ical_events` on a worker thread, handing the results back through a Qt signal.

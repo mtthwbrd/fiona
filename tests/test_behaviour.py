@@ -211,3 +211,12 @@ def test_mac_window_tweaks_only_with_real_cocoa_windows(qapp, clock, pointer, mo
     assert called == []
     f.hide()
     f.deleteLater()
+
+
+def test_one_of_something_is_not_plural(cat):
+    from fiona.cat import _count, _hm
+    assert (_count(1, "day"), _count(2, "day")) == ("1 day", "2 days")
+    assert (_hm(1), _hm(59), _hm(61)) == ("1 minute", "59 minutes", "1h 1m")
+    assert "lived on this desktop 1 day." in cat.brain_context()
+    cat.start_focus(1)
+    assert cat.said[-1] == "1 minute. I'll be right here."
